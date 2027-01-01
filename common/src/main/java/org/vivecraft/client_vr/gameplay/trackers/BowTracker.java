@@ -20,6 +20,7 @@ import org.vivecraft.client_vr.ClientDataHolderVR;
 import org.vivecraft.client_vr.VRData;
 import org.vivecraft.client_vr.extensions.PlayerExtension;
 import org.vivecraft.client_vr.gameplay.screenhandlers.KeyboardHandler;
+import org.vivecraft.client_vr.provider.openxr.MCOpenXR;
 import org.vivecraft.client_vr.render.helpers.DebugRenderHelper;
 import org.vivecraft.client_vr.settings.VRSettings;
 import org.vivecraft.common.utils.MathUtils;
@@ -27,7 +28,6 @@ import org.vivecraft.data.ViveItemTags;
 
 public class BowTracker implements ItemInUseTracker, DebugRenderTracker {
     private static final long MAX_DRAW_MILLIS = 1100L;
-    private static final double NOTCH_DOT_THRESHOLD = 20F;
 
     // when the arrow was started drawing, to handle charged shots
     public long startDrawTime;
@@ -152,18 +152,12 @@ public class BowTracker implements ItemInUseTracker, DebugRenderTracker {
         //
 
         float controllersDist = (float) bowPos.distanceTo(arrowPos);
-        Vector3f up = new Vector3f(0.0F, vrData.worldScale, 0.0F);
-
-        Vec3 stringPos = new Vec3(vrData.getHand(bowHand).getCustomVector(up).mul(this.maxDraw * 0.5F)).add(bowPos);
-
+        Vector3f arrowAim = vrData.getController(arrowHand).getCustomVector(MathUtils.BACK);
+        Vector3f bowAim = nockDirection(vrData, bowHand, arrowAim);
+        Vec3 stringPos = new Vec3(BowNock.stringOffset(bowAim, vrData.worldScale, this.maxDraw)).add(bowPos);
         double notchDist = arrowPos.distanceTo(stringPos);
 
         this.aim = MathUtils.subtractToVector3f(bowPos, arrowPos).normalize();
-
-        Vector3f arrowAim = vrData.getController(arrowHand).getCustomVector(MathUtils.BACK);
-        Vector3f bowAim = vrData.getHand(bowHand).getCustomVector(MathUtils.DOWN);
-
-        double controllersDot = Math.toDegrees(Math.acos(bowAim.dot(arrowAim)));
 
         float notchDistThreshold = 0.15F * vrData.worldScale;
         boolean main = isHoldingBow(player, InteractionHand.MAIN_HAND);
@@ -189,7 +183,7 @@ public class BowTracker implements ItemInUseTracker, DebugRenderTracker {
 
         if (ammo != ItemStack.EMPTY &&
             notchDist <= notchDistThreshold &&
-            controllersDot <= NOTCH_DOT_THRESHOLD)
+            BowNock.aligned(bowAim, arrowAim))
         {
             this.canDraw = true;
             this.tsNotch = (float) Util.getMillis();
@@ -263,6 +257,14 @@ public class BowTracker implements ItemInUseTracker, DebugRenderTracker {
         this.wasDrawing = this.isDrawing();
     }
 
+    private Vector3f nockDirection(VRData data, int bowHand, Vector3fc arrowAim) {
+        Vector3f handDown = data.getHand(bowHand).getCustomVector(MathUtils.DOWN);
+        if (this.dh.vr instanceof MCOpenXR) {
+            return BowNock.direction(handDown, data.getController(bowHand).getCustomVector(MathUtils.BACK), arrowAim);
+        }
+        return handDown;
+    }
+
     @Override
     public void renderDebug() {
         VRData world = this.dh.vrPlayer.getVRDataWorld();
@@ -274,16 +276,14 @@ public class BowTracker implements ItemInUseTracker, DebugRenderTracker {
             DebugRenderHelper.renderLine(MathUtils.RED, bowPos, this.aim.mul(-1F, new Vector3f()).add(bowPos));
         } else {
             float dist = 0.15F * world.worldScale;
-            VRData.VRDevicePose bowHandPose = world.getHand(bowHand);
             VRData.VRDevicePose arrowPose = world.getController(1 - bowHand);
 
             // bow distance threshold and angle cone
-            Vector3f stringPos = bowHandPose.getCustomVector(MathUtils.UP)
-                .mul(world.worldScale * this.maxDraw * 0.5F).add(bowPos);
+            Vector3f bowDir = nockDirection(world, bowHand, arrowPose.getCustomVector(MathUtils.BACK));
+            Vector3f stringPos = BowNock.stringOffset(bowDir, world.worldScale, this.maxDraw).add(bowPos);
             DebugRenderHelper.renderSphere(stringPos, dist,
                 isNotched() ? MathUtils.GREEN : MathUtils.RED);
-            Vector3f bowDir = bowHandPose.getCustomVector(MathUtils.DOWN);
-            DebugRenderHelper.renderCone(bowDir.mul(-dist, new Vector3f()).add(stringPos), bowDir, 20.F,
+            DebugRenderHelper.renderCone(bowDir.mul(-dist, new Vector3f()).add(stringPos), bowDir, BowNock.ANGLE,
                 0.25F * world.worldScale, isNotched() ? MathUtils.GREEN : MathUtils.RED);
 
             // arrow point dir
